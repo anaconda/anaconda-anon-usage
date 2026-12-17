@@ -162,3 +162,6 @@ junit.xml
 
 # Claude Code workspace settings
 .claude/
+
+# macOS Finder metadata
+.DS_Store

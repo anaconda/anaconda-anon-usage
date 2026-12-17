@@ -12,9 +12,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# No token permissions by default; each job requests what it needs.
+permissions: {}
+
 jobs:
   discover-canary:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     outputs:
       conda-spec: ${{ steps.discover.outputs.conda-spec }}
       python-versions: ${{ steps.discover.outputs.python-versions }}
@@ -22,6 +27,8 @@ jobs:
     steps:
     - name: Retrieve the source code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
     # The ubuntu-26.04 runner image (ubuntu-latest as of 2026-10-30) no
     # longer ships Miniconda, so $CONDA is empty. setup-miniconda installs
     # it and exports $CONDA for the next step.
@@ -38,6 +45,8 @@ jobs:
   test:
     needs: discover-canary
     if: needs.discover-canary.outputs.conda-spec != ''
+    permissions:
+      contents: read
     env:
       ANACONDA_ANON_USAGE_DEBUG: 1
       ANACONDA_ANON_USAGE_RAISE: 1
@@ -61,6 +70,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
+        persist-credentials: false
     - name: Setup Miniconda
       uses: conda-incubator/setup-miniconda@be893c923ea9cf1cf7cd510fbdde27c7e18cbdcb # v4.1.0
       with:
@@ -69,10 +79,14 @@ jobs:
         activate-environment: ''
         channels: defaults
     - name: Build test environment
+      env:
+        CONDA_SPEC: ${{ needs.discover-canary.outputs.conda-spec }}
+        AAU_SPEC: ${{ needs.discover-canary.outputs.anaconda-anon-usage-spec }}
+        PYTHON_VERSION: ${{ matrix.python-version }}
       run: |
-        cspec=${{ needs.discover-canary.outputs.conda-spec }}
-        aspec=${{ needs.discover-canary.outputs.anaconda-anon-usage-spec }}
-        pspec="python=${{ matrix.python-version }}"
+        cspec=$CONDA_SPEC
+        aspec=$AAU_SPEC
+        pspec="python=$PYTHON_VERSION"
         echo "-----------------------------"
         echo "CREATING BASE: $cspec $aspec $pspec"
         echo "-----------------------------"
@@ -107,7 +121,8 @@ jobs:
         python tests\integration\test_heartbeats.py powershell
     - name: Test heartbeats (cmd)
       if: matrix.os == 'windows-latest'
-      shell: cmd
+      # This step exists to test activation under cmd.exe itself.
+      shell: cmd # zizmor: ignore[misfeature]
       run: |
         call .\testenv\Scripts\activate.bat
         if %errorlevel% neq 0 exit 1
@@ -126,19 +141,20 @@ jobs:
     if: always()
     steps:
     - name: Report results
+      env:
+        CONDA_SPEC: ${{ needs.discover-canary.outputs.conda-spec }}
+        AAU_SPEC: ${{ needs.discover-canary.outputs.anaconda-anon-usage-spec }}
+        PYTHON_VERSIONS: ${{ needs.discover-canary.outputs.python-versions }}
+        TEST_RESULT: ${{ needs.test.result }}
+        DISCOVER_RESULT: ${{ needs.discover-canary.result }}
       run: |
         echo "=== Debug: Job Outputs ==="
-        echo "CONDA_SPEC: '${{ needs.discover-canary.outputs.conda-spec }}'"
-        echo "AAU_SPEC: '${{ needs.discover-canary.outputs.anaconda-anon-usage-spec }}'"
-        echo "PYTHON_VERSIONS: '${{ needs.discover-canary.outputs.python-versions }}'"
-        echo "TEST_RESULT: '${{ needs.test.result }}'"
-        echo "DISCOVER_RESULT: '${{ needs.discover-canary.result }}'"
+        echo "CONDA_SPEC: '$CONDA_SPEC'"
+        echo "AAU_SPEC: '$AAU_SPEC'"
+        echo "PYTHON_VERSIONS: '$PYTHON_VERSIONS'"
+        echo "TEST_RESULT: '$TEST_RESULT'"
+        echo "DISCOVER_RESULT: '$DISCOVER_RESULT'"
         echo "=========================="
-
-        CONDA_SPEC="${{ needs.discover-canary.outputs.conda-spec }}"
-        AAU_SPEC="${{ needs.discover-canary.outputs.anaconda-anon-usage-spec }}"
-        PYTHON_VERSIONS="${{ needs.discover-canary.outputs.python-versions }}"
-        TEST_RESULT="${{ needs.test.result }}"
 
         echo "## Canary Build Test Results" >> $GITHUB_STEP_SUMMARY
         echo "" >> $GITHUB_STEP_SUMMARY
