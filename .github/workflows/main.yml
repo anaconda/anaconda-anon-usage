@@ -19,8 +19,13 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
+# No token permissions by default; each job requests what it needs.
+permissions: {}
+
 jobs:
   rust-test:
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -31,9 +36,11 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
+        persist-credentials: false
     - name: Install Rust toolchain
-      uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
       with:
+        toolchain: stable
         components: rustfmt, clippy
     - name: Check formatting
       working-directory: rust
@@ -63,11 +70,14 @@ jobs:
         if-no-files-found: error
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
     - name: Retrieve the source code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
+        persist-credentials: false
     # The ubuntu-26.04 runner image (ubuntu-latest as of 2026-10-30) no
     # longer ships Miniconda, so $CONDA is empty. setup-miniconda installs
     # it and exports $CONDA for the steps below.
@@ -93,6 +103,8 @@ jobs:
         path: conda-bld/
   test:
     needs: [build, rust-test]
+    permissions:
+      contents: read
     env:
       ANACONDA_ANON_USAGE_DEBUG: 1
       ANACONDA_ANON_USAGE_RAISE: 1
@@ -138,6 +150,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
+        persist-credentials: false
     - name: Download build artfiacts
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
@@ -214,7 +227,8 @@ jobs:
         python tests\integration\test_heartbeats.py powershell
     - name: Test heartbeats (cmd)
       if: matrix.os == 'windows-latest' && matrix.cversion >= '24' && matrix.cversion < '4'
-      shell: cmd
+      # This step exists to test activation under cmd.exe itself.
+      shell: cmd # zizmor: ignore[misfeature]
       run: |
         call .\testenv\Scripts\activate.bat
         if %errorlevel% neq 0 exit 1
@@ -240,7 +254,8 @@ jobs:
         bash test_installer.sh ${{ matrix.cversion }}
     - name: Run the installer (Windows)
       if: matrix.os == 'windows-latest' && matrix.cversion >= '24' && matrix.cversion < '4'
-      shell: cmd
+      # The silent installer invocation and activate script need cmd.exe.
+      shell: cmd # zizmor: ignore[misfeature]
       run: |
         cd tests/integration
         start /wait AIDTest-1.0-Windows-x86_64.exe /S /D=%USERPROFILE%\aidtest
@@ -258,16 +273,21 @@ jobs:
       run: |
         cd tests/integration
         bash test_environment.sh ~/aidtest
+  # Publishing runs only for pushes to main and tags, never for pull
+  # requests, so pull request runs get no secrets and no OIDC token.
   upload:
     needs: test
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       id-token: write
     steps:
     - name: Retrieve the source code
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
+        persist-credentials: false
     - name: Download build artfiacts
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
@@ -294,12 +314,15 @@ jobs:
         anaconda --verbose --token $ANACONDA_TOKEN upload --user ctools $LABEL $packages --force
     - name: Install Rust toolchain
       if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
-      uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      with:
+        toolchain: stable
     - name: Set crate version from git tag
       if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
       working-directory: rust
+      env:
+        VERSION: ${{ github.ref_name }}
       run: |
-        VERSION="${{ github.ref_name }}"
         echo "Setting crate version to $VERSION"
         sed -i "s/^version = .*/version = \"$VERSION\"/" Cargo.toml
         cat Cargo.toml | head -6
